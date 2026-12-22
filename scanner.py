@@ -1,553 +1,1043 @@
-from __future__ import annotations
-
 import math
-from typing import Any
+import statistics
+import time
 
-import pandas as pd
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 
-from delta_api import DeltaAPIError, DeltaExchangeClient
-from indicators import calculate_indicators, candles_to_dataframe, classify_trend
-
-
-def first_value(item: dict[str, Any], keys: list[str], default: Any = None) -> Any:
-    for key in keys:
-        value = item.get(key)
-        if value is not None and value != "":
-            return value
-    return default
+from delta_api import DeltaClient, to_number
+from indicators import analyze_timeframe, volatility_label
 
 
-def safe_float(value: Any, default: float = 0.0) -> float:
-    try:
-        number = float(value)
-        if math.isnan(number) or math.isinf(number):
-            return default
-        return number
-    except (TypeError, ValueError):
-        return default
+def round_tick(value, tick_size, upward=False):
+    value = Decimal(str(value))
+    tick = Decimal(str(tick_size))
 
+    if tick <= 0:
+        raise ValueError("Invalid tick size")
 
-def safe_int(value: Any, default: int = 0) -> int:
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return default
+    mode = ROUND_CEILING if upward else ROUND_FLOOR
 
-
-def normalize_option_ticker(
-    ticker: dict[str, Any],
-    coin: str,
-) -> dict[str, Any]:
-    symbol = str(
-        first_value(ticker, ["symbol", "product_symbol"], "")
+    units = (value / tick).to_integral_value(
+        rounding=mode
     )
 
-    contract_type = str(
-        first_value(
-            ticker,
-            ["contract_type", "type", "option_type"],
-            "",
-        )
-    ).lower()
+    return float(units * tick)
 
-    if "call" in contract_type or symbol.upper().startswith("C-"):
-        side = "CE"
-    elif "put" in contract_type or symbol.upper().startswith("P-"):
-        side = "PE"
-    else:
-        side = ""
 
-    strike = safe_float(
-        first_value(
-            ticker,
-            ["strike_price", "strike", "strikePrice"],
-            0,
-        )
-    )
-
-    premium = safe_float(
-        first_value(
-            ticker,
-            ["mark_price", "mark", "close", "last_price", "price"],
-            0,
-        )
-    )
-
-    bid = safe_float(
-        first_value(ticker, ["best_bid", "bid", "quotes.best_bid"], premium)
-    )
-
-    ask = safe_float(
-        first_value(ticker, ["best_ask", "ask", "quotes.best_ask"], premium)
-    )
-
-    volume = safe_float(
-        first_value(
-            ticker,
-            ["volume", "volume_24h", "turnover", "daily_volume"],
-            0,
-        )
-    )
-
-    open_interest = safe_float(
-        first_value(
-            ticker,
-            ["open_interest", "oi", "openInterest"],
-            0,
-        )
-    )
-
-    iv = safe_float(
-        first_value(
-            ticker,
-            ["implied_volatility", "iv", "impliedVolatility"],
-            0,
-        )
-    )
-
-    delta = safe_float(
-        first_value(
-            ticker,
-            ["delta", "greeks.delta", "option_delta"],
-            0,
-        )
-    )
-
-    expiry = str(
-        first_value(
-            ticker,
-            ["expiry", "expiry_date", "settlement_time"],
-            "",
-        )
-    )
-
+def error_row(coin, message):
     return {
         "coin": coin,
-        "symbol": symbol,
-        "side": side,
-        "strike": strike,
-        "premium": premium,
-        "bid": bid,
-        "ask": ask,
-        "volume": volume,
-        "oi": open_interest,
-        "iv": iv,
-        "delta": delta,
-        "expiry": expiry,
+        "symbol": f"{coin}USD",
+        "signal": "WAIT",
+        "bias": "UNKNOWN",
+        "confidence": None,
+        "error": str(message),
+        "reasons": [],
+        "warnings": [str(message)],
     }
 
 
-def normalize_chain(
-    tickers: list[dict[str, Any]],
-    coin: str,
-) -> pd.DataFrame:
-    rows = [
-        normalize_option_ticker(ticker, coin)
-        for ticker in tickers
-    ]
-
-    rows = [
-        row
-        for row in rows
-        if row["side"] in {"CE", "PE"} and row["strike"] > 0
-    ]
-
-    if not rows:
-        return pd.DataFrame()
-
-    df = pd.DataFrame(rows)
-
-    return df.sort_values(
-        by=["strike", "side"],
-        ascending=[True, True],
-    ).reset_index(drop=True)
-
-
-def make_chain_display(
-    chain_df: pd.DataFrame,
-    spot: float,
-    max_rows: int = 15,
-) -> pd.DataFrame:
-    if chain_df.empty:
-        return pd.DataFrame()
-
-    strikes = (
-        chain_df[["strike"]]
-        .drop_duplicates()
-        .assign(distance=lambda x: (x["strike"] - spot).abs())
-        .sort_values("distance")
-        .head(max_rows)["strike"]
-        .tolist()
-    )
-
-    selected = chain_df[chain_df["strike"].isin(strikes)].copy()
-
-    calls = (
-        selected[selected["side"] == "CE"]
-        .set_index("strike")
-        .reindex(strikes)
-    )
-
-    puts = (
-        selected[selected["side"] == "PE"]
-        .set_index("strike")
-        .reindex(strikes)
-    )
-
-    output_rows: list[dict[str, Any]] = []
-
-    for strike in strikes:
-        call_row = calls.loc[strike] if strike in calls.index else None
-        put_row = puts.loc[strike] if strike in puts.index else None
-
-        def value(row: Any, column: str) -> Any:
-            if row is None:
-                return 0
-            try:
-                return row[column]
-            except (KeyError, TypeError):
-                return 0
-
-        output_rows.append(
-            {
-                "Strike": strike,
-                "CE Premium": value(call_row, "premium"),
-                "PE Premium": value(put_row, "premium"),
-                "CE OI": value(call_row, "oi"),
-                "PE OI": value(put_row, "oi"),
-                "CE Volume": value(call_row, "volume"),
-                "PE Volume": value(put_row, "volume"),
-                "CE IV": value(call_row, "iv"),
-                "PE IV": value(put_row, "iv"),
-                "CE Delta": value(call_row, "delta"),
-                "PE Delta": value(put_row, "delta"),
-            }
-        )
-
-    display = pd.DataFrame(output_rows)
-
-    numeric_columns = [
-        "Strike",
-        "CE Premium",
-        "PE Premium",
-        "CE OI",
-        "PE OI",
-        "CE Volume",
-        "PE Volume",
-        "CE IV",
-        "PE IV",
-        "CE Delta",
-        "PE Delta",
-    ]
-
-    for column in numeric_columns:
-        display[column] = pd.to_numeric(
-            display[column],
-            errors="coerce",
-        ).fillna(0)
-
-    return display
-
-
-def infer_lot_size(
-    option_row: dict[str, Any],
-    product_rows: list[dict[str, Any]] | None = None,
-) -> float:
-    value = first_value(
-        option_row,
-        ["contract_size", "lot_size", "size"],
-        None,
-    )
-
-    if value is not None:
-        return max(safe_float(value, 1.0), 1.0)
-
-    if product_rows:
-        for product in product_rows:
-            if str(product.get("symbol", "")) == str(
-                option_row.get("symbol", "")
-            ):
-                product_lot = first_value(
-                    product,
-                    ["contract_size", "lot_size", "contract_value"],
-                    1,
-                )
-                return max(safe_float(product_lot, 1.0), 1.0)
-
-    return 1.0
-
-
-def choose_setup(
-    chain_df: pd.DataFrame,
-    spot: float,
-    trend_info: dict[str, Any],
-    expiry: str,
-    risk_budget: float,
-) -> dict[str, Any] | None:
-    if chain_df.empty or spot <= 0:
-        return None
-
-    trend = trend_info.get("trend", "UNKNOWN")
-
+def trend_direction(trend):
     if trend == "BULLISH":
-        preferred_side = "CE"
-    elif trend == "BEARISH":
-        preferred_side = "PE"
+        return 1
+
+    if trend == "BEARISH":
+        return -1
+
+    return 0
+
+
+def calculate_bias(tf5, tf15, tf60):
+    value = (
+        trend_direction(tf5["trend"]) * 1
+        + trend_direction(tf15["trend"]) * 2
+        + trend_direction(tf60["trend"]) * 3
+    )
+
+    if value >= 2:
+        return "BULLISH"
+
+    if value <= -2:
+        return "BEARISH"
+
+    return "NEUTRAL"
+
+
+def calculate_confidence(
+    tf5,
+    tf15,
+    tf60,
+    bias,
+    rr,
+    spread_pct,
+):
+    parts = {
+        "Multi-timeframe trend": 0,
+        "EMA alignment": 0,
+        "RSI momentum": 0,
+        "MACD momentum": 0,
+        "VWAP confirmation": 0,
+        "Volume confirmation": 0,
+        "ADX strength": 0,
+        "Volatility quality": 0,
+        "Market structure": 0,
+        "Net risk reward": 0,
+        "Spread quality": 0,
+    }
+
+    if bias == "NEUTRAL":
+        return 1, parts
+
+    bullish = bias == "BULLISH"
+
+    if tf5["trend"] == bias:
+        parts["Multi-timeframe trend"] += 5
+
+    if tf15["trend"] == bias:
+        parts["Multi-timeframe trend"] += 10
+
+    if tf60["trend"] == bias:
+        parts["Multi-timeframe trend"] += 10
+
+    if bullish:
+        ema_aligned = (
+            tf15["ema9"]
+            > tf15["ema21"]
+            > tf15["ema50"]
+        )
+
+        ema_partial = (
+            tf15["ema9"] > tf15["ema21"]
+        )
+
+        rsi_good = 52 <= tf15["rsi"] <= 70
+        rsi_partial = 48 <= tf15["rsi"] <= 75
+
+        macd_good = tf15["macd_hist"] > 0
+
+        macd_improving = (
+            tf15["macd_hist"] > tf15["previous_hist"]
+        )
+
+        vwap_good = (
+            tf15["close"] > tf15["vwap"]
+        )
+
+        di_good = (
+            tf15["plus_di"] > tf15["minus_di"]
+        )
+
+        breakout = tf15["breakout_up"]
+
+        structure_good = (
+            tf15["close"] > tf15["ema21"]
+            and tf15["momentum"] > 0
+        )
+
     else:
-        return None
-
-    side_df = chain_df[chain_df["side"] == preferred_side].copy()
-
-    if side_df.empty:
-        return None
-
-    side_df["distance"] = (side_df["strike"] - spot).abs()
-    side_df = side_df.sort_values(
-        by=["distance", "volume", "oi"],
-        ascending=[True, False, False],
-    )
-
-    candidates: list[dict[str, Any]] = []
-
-    for _, row in side_df.head(12).iterrows():
-        premium = safe_float(row.get("premium"), 0)
-        volume = safe_float(row.get("volume"), 0)
-        oi = safe_float(row.get("oi"), 0)
-        iv = safe_float(row.get("iv"), 0)
-        delta = safe_float(row.get("delta"), 0)
-        strike = safe_float(row.get("strike"), 0)
-
-        if premium <= 0 or strike <= 0:
-            continue
-
-        distance_ratio = abs(strike - spot) / spot
-
-        if distance_ratio > 0.12:
-            continue
-
-        liquidity_score = 0.0
-
-        if volume > 0:
-            liquidity_score += 1.0
-
-        if oi > 0:
-            liquidity_score += 1.0
-
-        if premium >= max(1.0, spot * 0.00005):
-            liquidity_score += 1.0
-
-        delta_quality = 0.0
-        absolute_delta = abs(delta)
-
-        if 0.25 <= absolute_delta <= 0.75:
-            delta_quality = 2.0
-        elif 0.15 <= absolute_delta <= 0.85:
-            delta_quality = 1.0
-
-        proximity_score = max(0.0, 2.0 - distance_ratio * 20)
-        trend_score = safe_float(trend_info.get("score"), 0)
-
-        total_score = (
-            liquidity_score
-            + delta_quality
-            + proximity_score
-            + trend_score
+        ema_aligned = (
+            tf15["ema9"]
+            < tf15["ema21"]
+            < tf15["ema50"]
         )
 
-        candidates.append(
-            {
-                "coin": row.get("coin", ""),
-                "side": preferred_side,
-                "symbol": row.get("symbol", ""),
-                "strike": strike,
-                "premium": premium,
-                "volume": volume,
-                "oi": oi,
-                "iv": iv,
-                "delta": delta,
-                "expiry": expiry,
-                "score": total_score,
-                "distance_ratio": distance_ratio,
-            }
+        ema_partial = (
+            tf15["ema9"] < tf15["ema21"]
         )
 
-    if not candidates:
-        return None
+        rsi_good = 30 <= tf15["rsi"] <= 48
+        rsi_partial = 25 <= tf15["rsi"] <= 52
 
-    best = sorted(
-        candidates,
-        key=lambda item: item["score"],
-        reverse=True,
-    )[0]
+        macd_good = tf15["macd_hist"] < 0
 
-    if best["score"] < 6.0:
-        return None
+        macd_improving = (
+            tf15["macd_hist"] < tf15["previous_hist"]
+        )
 
-    entry = best["premium"]
-    stop_loss = max(entry * 0.72, 0.01)
-    target_1 = entry * 1.25
-    target_2 = entry * 1.50
+        vwap_good = (
+            tf15["close"] < tf15["vwap"]
+        )
 
-    risk_per_unit = max(entry - stop_loss, 0.01)
-    lot_size = 1.0
+        di_good = (
+            tf15["minus_di"] > tf15["plus_di"]
+        )
 
-    quantity = math.floor(
-        risk_budget / (risk_per_unit * lot_size)
+        breakout = tf15["breakout_down"]
+
+        structure_good = (
+            tf15["close"] < tf15["ema21"]
+            and tf15["momentum"] < 0
+        )
+
+    if ema_aligned:
+        parts["EMA alignment"] = 10
+
+    elif ema_partial:
+        parts["EMA alignment"] = 5
+
+    if rsi_good:
+        parts["RSI momentum"] = 8
+
+    elif rsi_partial:
+        parts["RSI momentum"] = 4
+
+    if macd_good:
+        parts["MACD momentum"] += 5
+
+    if macd_improving:
+        parts["MACD momentum"] += 3
+
+    if vwap_good:
+        parts["VWAP confirmation"] = 7
+
+    volume_ratio = tf15["volume_ratio"]
+
+    if volume_ratio >= 1.5:
+        parts["Volume confirmation"] = 10
+
+    elif volume_ratio >= 1:
+        parts["Volume confirmation"] = 7
+
+    elif volume_ratio >= 0.7:
+        parts["Volume confirmation"] = 4
+
+    if tf15["adx"] >= 25 and di_good:
+        parts["ADX strength"] = 8
+
+    elif tf15["adx"] >= 18 and di_good:
+        parts["ADX strength"] = 4
+
+    atr_pct = tf15["atr_pct"]
+
+    if 0.15 <= atr_pct <= 1.5:
+        parts["Volatility quality"] = 6
+
+    elif 0.08 <= atr_pct <= 2.5:
+        parts["Volatility quality"] = 3
+
+    if breakout:
+        parts["Market structure"] = 8
+
+    elif structure_good:
+        parts["Market structure"] = 5
+
+    if rr >= 2:
+        parts["Net risk reward"] = 6
+
+    elif rr >= 1.5:
+        parts["Net risk reward"] = 4
+
+    elif rr >= 1:
+        parts["Net risk reward"] = 2
+
+    if spread_pct is not None:
+        if spread_pct <= 0.05:
+            parts["Spread quality"] = 4
+
+        elif spread_pct <= 0.15:
+            parts["Spread quality"] = 2
+
+    score = sum(parts.values())
+
+    return max(1, min(100, int(score))), parts
+
+
+def build_trade_plan(
+    price,
+    bias,
+    tf15,
+    product,
+    settings,
+):
+    atr = tf15["atr"]
+
+    tick_size = to_number(
+        product.get("tick_size")
     )
 
-    quantity = max(quantity, 1)
+    contract_value = to_number(
+        product.get("contract_value")
+    )
 
-    max_loss = risk_per_unit * quantity * lot_size
-    reward_to_target_2 = (target_2 - entry) * quantity * lot_size
-    risk_reward = reward_to_target_2 / max_loss if max_loss else 0
+    if not tick_size or tick_size <= 0:
+        raise ValueError("Product tick size unavailable")
 
-    entry_low = entry * 0.98
-    entry_high = entry * 1.03
+    if not contract_value or contract_value <= 0:
+        raise ValueError("Product contract value unavailable")
+
+    if bias == "NEUTRAL":
+        return None
+
+    long_trade = bias == "BULLISH"
+
+    sign = 1 if long_trade else -1
+
+    entry_low = round_tick(
+        price - atr * 0.10,
+        tick_size,
+        upward=False,
+    )
+
+    entry_high = round_tick(
+        price + atr * 0.10,
+        tick_size,
+        upward=True,
+    )
+
+    if entry_low <= 0:
+        raise ValueError("Invalid entry zone")
+
+    if long_trade:
+        entry = entry_high
+
+        raw_stop = min(
+            entry - atr * 1.4,
+            tf15["swing_low"] - atr * 0.15,
+        )
+
+        stop_loss = round_tick(
+            raw_stop,
+            tick_size,
+            upward=False,
+        )
+
+    else:
+        entry = entry_low
+
+        raw_stop = max(
+            entry + atr * 1.4,
+            tf15["swing_high"] + atr * 0.15,
+        )
+
+        stop_loss = round_tick(
+            raw_stop,
+            tick_size,
+            upward=True,
+        )
+
+    distance = abs(entry - stop_loss)
+
+    if distance <= 0:
+        raise ValueError("Invalid stop distance")
+
+    if stop_loss <= 0:
+        raise ValueError("Invalid stop price")
+
+    target_1 = round_tick(
+        entry + sign * distance * 1.25,
+        tick_size,
+        upward=not long_trade,
+    )
+
+    target_2 = round_tick(
+        entry + sign * distance * 2.5,
+        tick_size,
+        upward=not long_trade,
+    )
+
+    target_3 = round_tick(
+        entry + sign * distance * 3.5,
+        tick_size,
+        upward=not long_trade,
+    )
+
+    if min(target_1, target_2, target_3) <= 0:
+        raise ValueError("Invalid target prices")
+
+    if long_trade:
+        valid_order = (
+            stop_loss < entry_low
+            <= entry
+            < target_1
+            < target_2
+            < target_3
+        )
+
+    else:
+        valid_order = (
+            target_3
+            < target_2
+            < target_1
+            < entry
+            <= entry_high
+            < stop_loss
+        )
+
+    if not valid_order:
+        raise ValueError("Trade levels invalid after tick rounding")
+
+    capital = settings["capital"]
+    risk_pct = settings["risk_pct"]
+    usd_inr = settings["usd_inr"]
+    leverage = settings["leverage"]
+
+    risk_budget = capital * risk_pct / 100
+
+    cost_rate = settings["cost_bps"] / 10000
+
+    estimated_cost_per_coin = entry * cost_rate
+
+    total_risk_per_coin = (
+        distance + estimated_cost_per_coin
+    )
+
+    net_reward_t2_per_coin = (
+        abs(target_2 - entry)
+        - estimated_cost_per_coin
+    )
+
+    rr = (
+        net_reward_t2_per_coin
+        / total_risk_per_coin
+    )
+
+    risk_per_contract_inr = (
+        total_risk_per_coin
+        * contract_value
+        * usd_inr
+    )
+
+    margin_per_contract = (
+        entry
+        * contract_value
+        * usd_inr
+        / leverage
+    )
+
+    if risk_per_contract_inr <= 0:
+        raise ValueError("Risk per contract invalid")
+
+    if margin_per_contract <= 0:
+        raise ValueError("Margin calculation invalid")
+
+    quantity_by_risk = math.floor(
+        risk_budget / risk_per_contract_inr
+    )
+
+    quantity_by_capital = math.floor(
+        capital / margin_per_contract
+    )
+
+    quantity = min(
+        quantity_by_risk,
+        quantity_by_capital,
+    )
+
+    exchange_limit = to_number(
+        product.get("position_size_limit")
+    )
+
+    if exchange_limit is not None and exchange_limit > 0:
+        quantity = min(
+            quantity,
+            int(exchange_limit),
+        )
+
+    quantity = max(0, quantity)
+
+    estimated_risk = (
+        quantity * risk_per_contract_inr
+    )
+
+    coin_quantity = quantity * contract_value
+
+    margin_inr = (
+        quantity * margin_per_contract
+    )
+
+    profit_t2 = (
+        net_reward_t2_per_coin
+        * coin_quantity
+        * usd_inr
+    )
 
     return {
-        "coin": best["coin"],
-        "side": best["side"],
-        "symbol": best["symbol"],
-        "strike": best["strike"],
-        "expiry": best["expiry"],
-        "trend": trend,
-        "entry_zone": f"{entry_low:.4f} - {entry_high:.4f}",
-        "entry_price": round(entry, 6),
-        "stop_loss": round(stop_loss, 6),
-        "target_1": round(target_1, 6),
-        "target_2": round(target_2, 6),
+        "entry": entry,
+        "entry_low": entry_low,
+        "entry_high": entry_high,
+        "stop_loss": stop_loss,
+        "target_1": target_1,
+        "target_2": target_2,
+        "target_3": target_3,
         "quantity": quantity,
-        "lot_size": lot_size,
-        "max_loss": round(max_loss, 2),
-        "risk_reward": f"1:{risk_reward:.2f}",
-        "score": round(best["score"], 2),
-        "delta": round(best["delta"], 4),
-        "iv": round(best["iv"], 4),
-        "oi": round(best["oi"], 2),
-        "volume": round(best["volume"], 2),
+        "contract_value": contract_value,
+        "coin_quantity": coin_quantity,
+        "estimated_risk": round(estimated_risk, 2),
+        "margin_inr": round(margin_inr, 2),
+        "profit_t2": round(profit_t2, 2),
+        "rr": rr,
+        "stop_atr": distance / atr,
+        "risk_budget": risk_budget,
     }
 
 
-def scan_market(
-    client: DeltaExchangeClient,
-    coins: list[str],
-    timeframe: str,
-    candle_limit: int,
-    risk_budget: float,
-    max_setups: int = 3,
-) -> dict[str, Any]:
-    market_summary: list[dict[str, Any]] = []
-    chain_tables: dict[str, pd.DataFrame] = {}
-    setups: list[dict[str, Any]] = []
-    errors: list[str] = []
+def scan_coin(coin, settings, snapshot_time):
+    client = DeltaClient()
 
-    for coin in coins:
-        try:
-            perpetual_symbol = f"{coin}USD"
+    symbol = f"{coin}USD"
 
-            ticker = client.get_ticker(perpetual_symbol)
-            spot = safe_float(
-                first_value(
-                    ticker,
-                    [
-                        "spot_price",
-                        "mark_price",
-                        "close",
-                        "last_price",
-                        "price",
-                    ],
-                    0,
+    try:
+        product = client.get_product(symbol)
+
+        unit = str(
+            product.get("contract_unit_currency", "")
+        ).upper()
+
+        if unit != coin:
+            raise ValueError(
+                f"Unsupported contract unit: {unit}"
+            )
+
+        quote_asset = product.get("quoting_asset") or {}
+
+        if quote_asset.get("symbol") != "USD":
+            raise ValueError(
+                "Only USD quoted products supported"
+            )
+
+        limit = settings["candle_limit"]
+
+        tf5 = analyze_timeframe(
+            client.get_candles(
+                symbol,
+                "5m",
+                limit,
+                snapshot_time,
+            )
+        )
+
+        tf15 = analyze_timeframe(
+            client.get_candles(
+                symbol,
+                "15m",
+                limit,
+                snapshot_time,
+            )
+        )
+
+        tf60 = analyze_timeframe(
+            client.get_candles(
+                symbol,
+                "1h",
+                limit,
+                snapshot_time,
+            )
+        )
+
+        ticker = client.get_ticker(symbol)
+
+        price = to_number(ticker.get("close"))
+
+        if price is None or price <= 0:
+            raise ValueError("Current futures price unavailable")
+
+        spot = to_number(
+            ticker.get("spot_price")
+        )
+
+        oi = to_number(
+            ticker.get("oi")
+        )
+
+        turnover = to_number(
+            ticker.get("turnover_usd")
+        )
+
+        quotes = ticker.get("quotes") or {}
+
+        if not isinstance(quotes, dict):
+            quotes = {}
+
+        bid = to_number(quotes.get("best_bid"))
+        ask = to_number(quotes.get("best_ask"))
+
+        spread_pct = None
+
+        if (
+            bid is not None
+            and ask is not None
+            and bid > 0
+            and ask >= bid
+        ):
+            midpoint = (ask + bid) / 2
+
+            spread_pct = (
+                (ask - bid) / midpoint
+            ) * 100
+
+        bias = calculate_bias(tf5, tf15, tf60)
+
+        plan = build_trade_plan(
+            price,
+            bias,
+            tf15,
+            product,
+            settings,
+        )
+
+        rr = plan["rr"] if plan else 0.0
+
+        confidence, parts = calculate_confidence(
+            tf5,
+            tf15,
+            tf60,
+            bias,
+            rr,
+            spread_pct,
+        )
+
+        reasons = []
+        warnings = []
+
+        reasons.append(
+            f"5m {tf5['trend']}, "
+            f"15m {tf15['trend']}, "
+            f"1h {tf60['trend']}."
+        )
+
+        reasons.append(
+            f"RSI {tf15['rsi']:.1f}, "
+            f"ADX {tf15['adx']:.1f}."
+        )
+
+        if tf15["close"] > tf15["vwap"]:
+            reasons.append(
+                "15m close rolling VWAP के ऊपर है।"
+            )
+        else:
+            reasons.append(
+                "15m close rolling VWAP के नीचे है।"
+            )
+
+        if tf15["macd_hist"] > 0:
+            reasons.append("MACD momentum positive है।")
+
+        elif tf15["macd_hist"] < 0:
+            reasons.append("MACD momentum negative है।")
+
+        else:
+            reasons.append("MACD momentum neutral है।")
+
+        reasons.append(
+            f"Volume previous 20 candles के average का "
+            f"{tf15['volume_ratio']:.2f}x है।"
+        )
+
+        reasons.append(
+            f"15m ATR volatility "
+            f"{tf15['atr_pct']:.3f}% है।"
+        )
+
+        if tf15["breakout_up"]:
+            reasons.append(
+                "Volume-confirmed resistance breakout."
+            )
+
+        if tf15["breakout_down"]:
+            reasons.append(
+                "Volume-confirmed support breakdown."
+            )
+
+        if bias == "NEUTRAL":
+            warnings.append(
+                "Multi-timeframe direction clear नहीं है।"
+            )
+
+        if bias != "NEUTRAL":
+            if tf15["trend"] != bias:
+                warnings.append(
+                    "15m trend direction confirm नहीं करता।"
                 )
+
+            if tf60["trend"] != bias:
+                warnings.append(
+                    "1h trend direction confirm नहीं करता।"
+                )
+
+            opposite = (
+                "BEARISH"
+                if bias == "BULLISH"
+                else "BULLISH"
             )
 
-            candles = client.get_candles(
-                symbol=perpetual_symbol,
-                resolution=timeframe,
-                limit=candle_limit,
+            if tf5["trend"] == opposite:
+                warnings.append(
+                    "5m trend opposite direction में है।"
+                )
+
+        if confidence < settings["min_confidence"]:
+            warnings.append(
+                f"Confidence {confidence}/100 minimum "
+                f"{settings['min_confidence']} से कम है।"
             )
 
-            candle_df = candles_to_dataframe(candles)
-            indicator_df = calculate_indicators(candle_df)
-            trend_info = classify_trend(indicator_df)
-
-            if spot <= 0:
-                spot = safe_float(trend_info.get("close"), 0)
-
-            market_summary.append(
-                {
-                    "Coin": coin,
-                    "Spot": spot,
-                    "Trend": trend_info.get("trend", "UNKNOWN"),
-                    "RSI": round(
-                        safe_float(trend_info.get("rsi"), 0),
-                        2,
-                    ),
-                    "EMA 9": round(
-                        safe_float(trend_info.get("ema_9"), 0),
-                        2,
-                    ),
-                    "EMA 21": round(
-                        safe_float(trend_info.get("ema_21"), 0),
-                        2,
-                    ),
-                    "VWAP": round(
-                        safe_float(trend_info.get("vwap"), 0),
-                        2,
-                    ),
-                    "ATR": round(
-                        safe_float(trend_info.get("atr"), 0),
-                        2,
-                    ),
-                }
+        if tf15["adx"] < 18:
+            warnings.append(
+                "ADX low है; trend weak है।"
             )
 
-            expiry_api, expiry_display = client.find_nearest_expiry(coin)
-
-            if not expiry_api:
-                errors.append(f"{coin}: nearest option expiry नहीं मिली।")
-                continue
-
-            chain_tickers = client.get_option_chain(
-                underlying=coin,
-                expiry_date=expiry_api,
+        if tf15["volume_ratio"] < 0.65:
+            warnings.append(
+                "Volume confirmation कमजोर है।"
             )
 
-            chain_df = normalize_chain(
-                tickers=chain_tickers,
-                coin=coin,
+        if tf15["atr_pct"] < 0.05:
+            warnings.append(
+                "Volatility बहुत कम है।"
             )
 
-            chain_tables[coin] = make_chain_display(
-                chain_df=chain_df,
-                spot=spot,
-                max_rows=15,
+        if tf15["atr_pct"] > settings["max_volatility"]:
+            warnings.append(
+                "Volatility selected limit से ज्यादा है।"
             )
 
-            setup = choose_setup(
-                chain_df=chain_df,
-                spot=spot,
-                trend_info=trend_info,
-                expiry=expiry_display or expiry_api,
-                risk_budget=risk_budget,
+        if bias == "BULLISH" and tf15["rsi"] > 78:
+            warnings.append(
+                "RSI overbought; late BUY entry risk."
             )
 
-            if setup:
-                setups.append(setup)
+        if bias == "BEARISH" and tf15["rsi"] < 22:
+            warnings.append(
+                "RSI oversold; late SELL entry risk."
+            )
 
-        except DeltaAPIError as exc:
-            errors.append(f"{coin}: {exc}")
-        except Exception as exc:
-            errors.append(f"{coin}: data processing error: {exc}")
+        if spread_pct is None:
+            warnings.append(
+                "Valid bid/ask spread उपलब्ध नहीं है।"
+            )
 
-    setups = sorted(
-        setups,
-        key=lambda item: safe_float(item.get("score"), 0),
-        reverse=True,
-    )[:max_setups]
+        elif spread_pct > 0.20:
+            warnings.append(
+                "Bid/ask spread बहुत ज्यादा है।"
+            )
+
+        if turnover is None or turnover <= 0:
+            warnings.append(
+                "USD turnover available नहीं है।"
+            )
+
+        if oi is None or oi <= 0:
+            warnings.append(
+                "Open interest unavailable या zero है।"
+            )
+
+        ticker_time = to_number(
+            ticker.get("timestamp")
+        )
+
+        if ticker_time is not None:
+            while ticker_time > 100000000000:
+                ticker_time /= 1000
+
+            age = time.time() - ticker_time
+
+            if age > 180 or age < -30:
+                warnings.append(
+                    "Ticker timestamp stale या invalid है।"
+                )
+
+        else:
+            warnings.append(
+                "Ticker freshness verify नहीं हो सकी।"
+            )
+
+        price_distance = abs(
+            price - tf15["close"]
+        )
+
+        if price_distance > tf15["atr"] * 1.25:
+            warnings.append(
+                "Price latest closed candle से बहुत दूर जा चुका है।"
+            )
+
+        if plan:
+            if plan["quantity"] < 1:
+                warnings.append(
+                    "Risk budget या capital एक contract के लिए कम है।"
+                )
+
+            if plan["rr"] < settings["min_rr"]:
+                warnings.append(
+                    f"Net R:R {plan['rr']:.2f} minimum से कम है।"
+                )
+
+            if plan["stop_atr"] > 3.5:
+                warnings.append(
+                    "Stop loss distance बहुत ज्यादा है।"
+                )
+
+            if bias == "BULLISH":
+                resistance = tf15["resistance"]
+
+                if (
+                    plan["entry"] < resistance
+                    < plan["target_1"]
+                    and not tf15["breakout_up"]
+                ):
+                    warnings.append(
+                        "Target 1 से पहले nearby resistance है।"
+                    )
+
+            elif bias == "BEARISH":
+                support = tf15["support"]
+
+                if (
+                    plan["target_1"] < support
+                    < plan["entry"]
+                    and not tf15["breakout_down"]
+                ):
+                    warnings.append(
+                        "Target 1 से पहले nearby support है।"
+                    )
+
+        preferred_signal = (
+            "BUY"
+            if bias == "BULLISH"
+            else "SELL"
+            if bias == "BEARISH"
+            else "WAIT"
+        )
+
+        if (
+            settings["direction"] != "BOTH"
+            and preferred_signal != settings["direction"]
+        ):
+            warnings.append(
+                "Selected direction filter match नहीं हुआ।"
+            )
+
+        signal = "WAIT"
+
+        if not warnings and plan is not None:
+            signal = preferred_signal
+
+            reasons.append(
+                "Trend, momentum, volatility और risk filters pass."
+            )
+
+        result = {
+            "coin": coin,
+            "symbol": symbol,
+            "signal": signal,
+            "bias": bias,
+            "confidence": confidence,
+            "price": price,
+            "spot": spot,
+            "oi": oi,
+            "turnover": turnover,
+            "spread_pct": spread_pct,
+            "trend_5m": tf5["trend"],
+            "trend_15m": tf15["trend"],
+            "trend_1h": tf60["trend"],
+            "ema9": tf15["ema9"],
+            "ema21": tf15["ema21"],
+            "ema50": tf15["ema50"],
+            "rsi": round(tf15["rsi"], 2),
+            "adx": round(tf15["adx"], 2),
+            "vwap": tf15["vwap"],
+            "atr": tf15["atr"],
+            "atr_pct": round(tf15["atr_pct"], 4),
+            "macd_hist": tf15["macd_hist"],
+            "volume_ratio": round(
+                tf15["volume_ratio"],
+                3,
+            ),
+            "support": tf15["support"],
+            "resistance": tf15["resistance"],
+            "volatility_label": tf15["volatility_label"],
+            "candle_time": tf15["time"],
+            "score_parts": parts,
+            "reasons": reasons,
+            "warnings": warnings,
+            "error": None,
+        }
+
+        if plan:
+            result.update(plan)
+
+        return result
+
+    except Exception as exc:
+        return error_row(
+            coin,
+            f"{symbol}: {exc}",
+        )
+
+
+def calculate_market_mood(rows):
+    valid = [
+        row for row in rows
+        if not row.get("error")
+    ]
+
+    if not valid:
+        return {
+            "mood": "NO DATA",
+            "market_volatility": "UNKNOWN",
+            "bullish_pct": 0.0,
+            "bearish_pct": 0.0,
+            "valid_count": 0,
+        }
+
+    bullish = sum(
+        row["bias"] == "BULLISH"
+        for row in valid
+    )
+
+    bearish = sum(
+        row["bias"] == "BEARISH"
+        for row in valid
+    )
+
+    bullish_pct = bullish / len(valid) * 100
+    bearish_pct = bearish / len(valid) * 100
+
+    weighted_direction = 0
+    total_weight = 0
+
+    for row in valid:
+        if row["coin"] == "BTC":
+            weight = 3
+
+        elif row["coin"] == "ETH":
+            weight = 2
+
+        else:
+            weight = 1
+
+        weighted_direction += (
+            trend_direction(row["bias"]) * weight
+        )
+
+        total_weight += weight
+
+    strength = weighted_direction / total_weight
+
+    valid_coins = {
+        row["coin"]
+        for row in valid
+    }
+
+    if not {"BTC", "ETH"}.issubset(valid_coins):
+        mood = "INCOMPLETE DATA"
+
+    elif strength >= 0.65:
+        mood = "STRONG BULLISH"
+
+    elif strength >= 0.20:
+        mood = "BULLISH"
+
+    elif strength <= -0.65:
+        mood = "STRONG BEARISH"
+
+    elif strength <= -0.20:
+        mood = "BEARISH"
+
+    else:
+        mood = "NEUTRAL"
+
+    average_atr = statistics.median(
+        row["atr_pct"]
+        for row in valid
+    )
 
     return {
-        "market_summary": market_summary,
-        "chains": chain_tables,
-        "setups": setups,
+        "mood": mood,
+        "market_volatility": volatility_label(
+            average_atr
+        ),
+        "bullish_pct": bullish_pct,
+        "bearish_pct": bearish_pct,
+        "valid_count": len(valid),
+    }
+
+
+def scan_market(settings):
+    client = DeltaClient()
+
+    errors = []
+
+    coins = ["BTC", "ETH"]
+
+    for coin in settings["extra_coins"]:
+        if coin not in coins:
+            coins.append(coin)
+
+    if settings["auto_count"] > 0:
+        try:
+            tickers = client.get_all_perpetual_tickers()
+
+            popular = client.popular_coins(
+                tickers=tickers,
+                excluded=set(coins),
+                count=settings["auto_count"],
+            )
+
+            for coin in popular:
+                if coin not in coins:
+                    coins.append(coin)
+
+        except Exception as exc:
+            errors.append(
+                f"Automatic coin selection failed: {exc}"
+            )
+
+    snapshot_time = int(time.time())
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [
+            executor.submit(
+                scan_coin,
+                coin,
+                settings,
+                snapshot_time,
+            )
+            for coin in coins
+        ]
+
+        rows = [
+            future.result()
+            for future in futures
+        ]
+
+    for row in rows:
+        if row.get("error"):
+            errors.append(row["error"])
+
+    mood = calculate_market_mood(rows)
+
+    eligible = [
+        row for row in rows
+        if row.get("signal") in ("BUY", "SELL")
+    ]
+
+    eligible.sort(
+        key=lambda row: (
+            row["confidence"],
+            row["rr"],
+            row["volume_ratio"],
+        ),
+        reverse=True,
+    )
+
+    top = eligible[:settings["max_signals"]]
+
+    buy_count = sum(
+        row["signal"] == "BUY"
+        for row in eligible
+    )
+
+    sell_count = sum(
+        row["signal"] == "SELL"
+        for row in eligible
+    )
+
+    return {
+        "rows": rows,
+        "top": top,
         "errors": errors,
+        "buy_count": buy_count,
+        "sell_count": sell_count,
+        **mood,
     }
