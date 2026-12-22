@@ -1,36 +1,70 @@
-# BTC ETH Options Paper Trading Scanner
+# 🚀 ASTRA Crypto Scanner PRO V2.0
 
-यह एक Streamlit based paper trading scanner है जो Delta Exchange India से BTC और ETH का market data पढ़ता है।
+Multi-timeframe cryptocurrency perpetual futures paper trading scanner.
 
-यह app:
-
-- BTC और ETH spot price दिखाता है
-- EMA, RSI, VWAP और ATR से trend निकालता है
-- Nearest available option expiry खोजता है
-- CE और PE option chain पढ़ता है
-- Premium, OI, volume, IV और delta दिखाता है
-- Top 1 से 3 paper trading setups rank करता है
-- Entry zone, stop loss, target 1, target 2 और risk:reward दिखाता है
-- अच्छे setup न मिलने पर NO TRADE दिखाता है
-- Paper trades को session में save करता है
-- Saved paper trades को CSV में download करने देता है
+Built using Python, Streamlit and Delta Exchange India public market data.
 
 ## Important
 
-यह project केवल analysis और paper trading के लिए है।
+This project is for educational analysis and paper trading only.
 
-इस project में:
+- No live order placement.
+- No automatic exchange trading.
+- No guaranteed profits.
+- No options or CE/PE system.
+- No exchange account access required.
+- No API key required for public market data.
+- Confidence is a heuristic score, not verified win probability.
 
-- कोई live order placement function नहीं है
-- कोई buy या sell order submit नहीं होता
-- API key code में hardcode नहीं की गई है
-- `.streamlit/secrets.toml` GitHub पर upload नहीं करनी है
+## Features
 
-## Project structure
+- Mandatory BTC analysis
+- Mandatory ETH analysis
+- Additional popular cryptocurrency selection
+- Automatic turnover-based coin discovery
+- BUY / LONG signals
+- SELL / SHORT signals
+- WAIT / NO TRADE
+- Multi-timeframe trend confirmation
+- Entry zone
+- Dynamic stop loss
+- Three profit targets
+- Risk:Reward calculation
+- INR risk management
+- Contract-based position sizing
+- Market mood
+- Volatility analysis
+- Technical analysis explanation
+- Paper trade journal
+- CSV download
+
+## Indicators
+
+- EMA 9
+- EMA 21
+- EMA 50
+- RSI 14
+- ATR 14
+- ADX 14
+- MACD 12,26,9
+- Rolling 50-bar VWAP
+- Relative volume
+- 20-bar support and resistance
+- Momentum
+- Volume-confirmed breakout
+
+## Timeframes
+
+- 5 minutes: short-term confirmation
+- 15 minutes: primary analysis
+- 1 hour: higher timeframe trend
+
+Only completed candles are used for technical indicators.
+
+## Project Structure
 
 ```text
-crypto-options-scanner/
-│
+astra-crypto-scanner/
 ├── app.py
 ├── delta_api.py
 ├── indicators.py
@@ -38,43 +72,38 @@ crypto-options-scanner/
 ├── requirements.txt
 ├── README.md
 ├── .gitignore
-│
 └── .streamlit/
     └── secrets.toml.example
 ```
 
-## GitHub पर repository बनाना
+## Step 1: Create GitHub Repository
 
-1. GitHub account में sign in करें।
-2. `New repository` चुनें।
-3. Repository name रखें:
+1. Open https://github.com
+2. Sign in.
+3. Click New repository.
+4. Enter repository name:
 
 ```text
-crypto-options-scanner
+astra-crypto-scanner
 ```
 
-4. Repository को Public या Private चुनें।
-5. `Add a README file` को चाहें तो unchecked रखें क्योंकि README इस project में दिया गया है।
-6. `Create repository` दबाएँ।
+5. Select Public or Private.
+6. Click Create repository.
 
-## GitHub पर files बनाना
+## Step 2: Create Project Files
 
-Repository खोलकर:
+Open your GitHub repository.
 
-1. `Add file` चुनें।
-2. `Create new file` चुनें।
-3. File name लिखें:
+Select:
+
+```text
+Add file → Create new file
+```
+
+Create these files one by one:
 
 ```text
 app.py
-```
-
-4. इस project का `app.py` code paste करें।
-5. `Commit changes` दबाएँ।
-
-इसी तरह ये files बनाएँ:
-
-```text
 delta_api.py
 indicators.py
 scanner.py
@@ -83,165 +112,304 @@ README.md
 .gitignore
 ```
 
-`.streamlit` folder बनाने के लिए:
+Paste the correct code into each file.
 
-1. `Add file`
-2. `Create new file`
-3. File name field में लिखें:
+Click Commit changes after adding each file.
+
+## Step 3: Create Streamlit Folder
+
+Select Add file → Create new file.
+
+Enter this full filename:
 
 ```text
 .streamlit/secrets.toml.example
 ```
 
-4. Code paste करें।
-5. Commit करें।
+GitHub will create the folder automatically.
 
-ध्यान रखें कि असली `secrets.toml` file GitHub पर upload न करें।
+Never upload real API credentials.
 
-## Streamlit Community Cloud पर deploy करना
+## Step 4: Deploy on Streamlit Community Cloud
 
-1. Streamlit Community Cloud खोलें।
-2. GitHub account से sign in करें।
-3. `Create app` या `New app` दबाएँ।
-4. अपनी GitHub repository चुनें।
-5. Branch चुनें:
+Open:
+
+https://share.streamlit.io
+
+Sign in and connect your GitHub account.
+
+Click Create app.
+
+Choose:
+
+```text
+Yup, I have an app
+```
+
+Enter the following:
+
+Repository:
+
+```text
+your-github-username/astra-crypto-scanner
+```
+
+Branch:
 
 ```text
 main
 ```
 
-6. Main file path में लिखें:
+Main file path:
 
 ```text
 app.py
 ```
 
-7. चाहें तो custom app URL चुनें।
-8. `Advanced settings` खोलें।
-9. Python version चुनें। Python 3.12 इस project के लिए ठीक है।
-10. Secrets field में अपनी Delta credentials डालें।
-11. `Deploy` दबाएँ।
+Open Advanced settings.
 
-## Streamlit Secrets configure करना
-
-Streamlit Cloud की Secrets field में यह TOML format डालें:
-
-```toml
-DELTA_API_KEY = "your_delta_api_key"
-DELTA_API_SECRET = "your_delta_api_secret"
-```
-
-`your_delta_api_key` और `your_delta_api_secret` की जगह अपनी actual values डालें।
-
-Secrets को:
-
-- `app.py` में paste न करें
-- GitHub पर commit न करें
-- Chat या public post में share न करें
-
-## Local testing के लिए optional secrets file
-
-Local computer पर testing करनी हो तो `.streamlit` folder के अंदर एक नई file बनाएँ:
+Select Python version:
 
 ```text
-.streamlit/secrets.toml
+3.12
 ```
 
-उसमें यह डालें:
+Click Save.
+
+Click Deploy.
+
+## Step 5: API Secrets
+
+This application uses only public market data.
+
+API credentials are not required.
+
+The Secrets field can remain empty.
+
+If credentials are ever required in a future authenticated version,
+use Streamlit Secrets rather than hardcoding them.
+
+Example TOML format:
 
 ```toml
-DELTA_API_KEY = "your_delta_api_key"
-DELTA_API_SECRET = "your_delta_api_secret"
+DELTA_API_KEY = "YOUR_KEY"
+DELTA_API_SECRET = "YOUR_SECRET"
 ```
 
-यह file `.gitignore` में शामिल है, इसलिए इसे GitHub पर commit नहीं किया जाना चाहिए।
+Do not commit actual credentials to GitHub.
 
-## App link कहाँ मिलेगा?
+To edit secrets for an existing deployed app:
 
-Deployment के बाद Streamlit Community Cloud आपको एक link देगा, जैसे:
+1. Open your Streamlit workspace.
+2. Select the application.
+3. Open Settings.
+4. Open Secrets.
+5. Paste valid TOML.
+6. Save.
+
+The current scanner does not use these credentials.
+
+## Step 6: App URL
+
+After successful deployment, Streamlit will assign a URL.
+
+Example:
 
 ```text
-https://your-app-name.streamlit.app
+https://astra-crypto-scanner-example.streamlit.app
 ```
 
-यह link app deploy होने के बाद dashboard और app page दोनों जगह दिखाई देगा।
+The actual URL depends on your deployment settings and availability.
 
-## अगर data नहीं आता
+## Step 7: Updating an Existing App
 
-App crash करने के बजाय screen पर error message दिखाएगा।
+If your application is already deployed:
 
-संभावित कारण:
+1. Open your existing GitHub repository.
+2. Replace the old files.
+3. Commit all changes.
+4. Open Streamlit Community Cloud.
+5. Check application logs.
+6. Reboot the application if needed.
 
-- Delta API temporarily unavailable है
-- API endpoint ने empty response दिया
-- Option expiry उपलब्ध नहीं है
-- API symbol format बदल गया है
-- Network request timeout हुई है
-- API account या region के लिए अलग endpoint आवश्यक है
+## Example Paper Settings
 
-## Paper trade workflow
+These are example simulation settings, not financial advice.
 
-1. Scanner settings चुनें।
-2. `SCAN KARO` दबाएँ।
-3. Market summary देखें।
-4. Option chain में premium, OI, volume, IV और delta देखें।
-5. Best setup तभी दिखेगा जब trend, liquidity और risk/reward filters pass हों।
-6. Setup को save करने के लिए `Save These Setups as Paper Trades` दबाएँ।
-7. Saved trades को `Download Paper Trades CSV` से export करें।
+```text
+Paper capital: ₹120000
+Risk per trade: 0.5%
+Risk budget: ₹600
+Leverage: 1x
+Minimum confidence: 70
+Minimum net RR: 1.5
+Maximum 15m ATR: 3%
+Candle history: 200
 ```
 
----
+Enter the appropriate USD/INR conversion manually.
 
-# 7. `.gitignore`
+The default exchange rate is an example assumption,
+not a live foreign exchange quote.
 
-```gitignore
-# Python cache
-__pycache__/
-*.py[cod]
-*$py.class
+## How to Scan
 
-# Virtual environments
-.venv/
-venv/
-env/
-ENV/
+1. Open the scanner.
+2. Open sidebar settings.
+3. Select additional cryptocurrencies.
+4. Enter paper capital.
+5. Set risk percentage.
+6. Enter applicable USD/INR conversion.
+7. Select your filters.
+8. Click SCAN KARO.
+9. Review market mood.
+10. Review BTC and ETH cards.
+11. Review additional cryptocurrency signals.
+12. Save selected paper trade plans.
+13. Download CSV.
 
-# Environment and secret files
-.env
-.env.*
-secrets.toml
-.streamlit/secrets.toml
+## Confidence Score
 
-# Keep only the example secrets file
-!.streamlit/secrets.toml.example
+The score is calculated using:
 
-# Streamlit cache
-.streamlit/cache/
+| Factor | Maximum |
+|---|---:|
+| Multi-timeframe trend | 25 |
+| EMA alignment | 10 |
+| RSI momentum | 8 |
+| MACD momentum | 8 |
+| VWAP confirmation | 7 |
+| Volume confirmation | 10 |
+| ADX strength | 8 |
+| Volatility quality | 6 |
+| Market structure | 8 |
+| Net risk reward | 6 |
+| Spread quality | 4 |
+| Total | 100 |
 
-# Local data and exports
-*.csv
-*.json
-*.log
+This score is not a statistically calibrated probability.
 
-# Jupyter
-.ipynb_checkpoints/
+A score of 80 does not mean an 80% chance of profit.
 
-# Operating system files
-.DS_Store
-Thumbs.db
+## Position Sizing
 
-# IDE files
-.vscode/
-.idea/
+Risk budget:
+
+```text
+Capital × Risk percentage / 100
 ```
 
----
+Estimated contract risk:
 
-# 8. `.streamlit/secrets.toml.example`
+```text
+(Stop distance + Estimated trading costs)
+× Contract value
+× USD/INR conversion
+```
 
-```toml
-# Copy these keys into Streamlit Community Cloud:
-# App settings > Secrets
+Contract quantity:
 
-DELTA_API_KEY = "paste_your_delta_api_key_here"
-DELTA_API_SECRET = "paste_your_delta_api_secret_here"
+```text
+Floor(Risk budget / Estimated contract risk)
+```
+
+Contract quantity is also limited by simulated available capital.
+
+If even one contract cannot fit within the risk budget,
+the setup is rejected.
+
+## Price Units
+
+- Entry, stop loss and targets are quoted in USD.
+- Capital, estimated risk and estimated margin are displayed in INR.
+- Quantity represents exchange contracts.
+- Contract value is obtained from product metadata.
+
+## Paper Journal
+
+Saved paper trade plans are stored in Streamlit Session State.
+
+The journal is not a permanent database.
+
+Refreshing the browser, losing a session or restarting the application
+may clear saved plans.
+
+Download the CSV regularly.
+
+The journal records plans only.
+
+It does not automatically simulate fills, stop executions,
+profit booking or realized P&L.
+
+## Troubleshooting
+
+### Data unavailable
+
+Possible causes:
+
+- Delta Exchange server unavailable.
+- Unsupported cryptocurrency contract.
+- API rate limit.
+- Missing candles.
+- Missing ticker fields.
+- Streamlit hosting network restrictions.
+- Invalid or incomplete product metadata.
+
+### NO TRADE
+
+A setup may be rejected because of:
+
+- Low confidence.
+- Weak trend.
+- Opposite timeframe direction.
+- Poor relative volume.
+- Extreme volatility.
+- Wide bid/ask spread.
+- Invalid stop distance.
+- Insufficient capital.
+- Insufficient risk budget.
+- Low net risk:reward.
+- Nearby support or resistance.
+- Stale market data.
+
+### App does not start
+
+Check:
+
+1. Correct Python version.
+2. Correct requirements.txt.
+3. Correct file names.
+4. All files committed.
+5. Main file path is app.py.
+6. Streamlit application logs.
+
+## Local Testing
+
+Install Python 3.12.
+
+Open the project directory.
+
+Run:
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Then:
+
+```bash
+python -m streamlit run app.py
+```
+
+## Limitations
+
+This scanner has not been historically validated for profitability.
+
+The strategy uses rule-based technical analysis.
+
+Estimated trading costs and margin are simplified assumptions.
+
+Funding, liquidation, taxes, gap risk, exchange-specific margin tiers
+and actual execution conditions are not fully modeled.
+
+Paper trading only.
