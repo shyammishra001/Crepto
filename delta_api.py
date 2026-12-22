@@ -1,320 +1,395 @@
-from __future__ import annotations
-
-from datetime import datetime, timedelta, timezone
-from typing import Any
+import math
+import time
 
 import requests
 
 
+BASE_URL = "https://api.india.delta.exchange"
+
+
 class DeltaAPIError(Exception):
-    """Raised when Delta Exchange API returns an error or unusable response."""
+    pass
 
 
-class DeltaExchangeClient:
-    """
-    Read-only Delta Exchange India REST client.
+def to_number(value, default=None):
+    try:
+        value = float(value)
 
-    This client only calls public/read endpoints.
-    It does not contain any order placement code.
-    """
+        if math.isfinite(value):
+            return value
 
-    def __init__(
-        self,
-        api_key: str = "",
-        api_secret: str = "",
-        base_url: str = "https://api.india.delta.exchange",
-        timeout: int = 20,
-    ) -> None:
-        self.api_key = api_key
-        self.api_secret = api_secret
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
+        return default
 
-        self.session = requests.Session()
-        self.session.headers.update(
-            {
-                "Accept": "application/json",
-                "User-Agent": "btc-eth-paper-scanner/1.0",
-            }
-        )
+    except (TypeError, ValueError):
+        return default
 
-    def _get(
-        self,
-        path: str,
-        params: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | list[Any]:
-        url = f"{self.base_url}{path}"
 
-        try:
-            response = self.session.get(
-                url,
-                params=params or {},
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise DeltaAPIError(f"Network error: {exc}") from exc
+class DeltaClient:
 
-        if response.status_code != 200:
-            message = response.text[:500]
-            raise DeltaAPIError(
-                f"HTTP {response.status_code} from Delta API: {message}"
-            )
+    def __init__(self):
+        self.base_url = BASE_URL
 
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise DeltaAPIError("Delta API ने valid JSON नहीं दिया।") from exc
-
-        if isinstance(payload, dict) and payload.get("success") is False:
-            raise DeltaAPIError(
-                str(payload.get("error") or payload.get("message") or payload)
-            )
-
-        return payload
-
-    @staticmethod
-    def _extract_result(
-        payload: dict[str, Any] | list[Any],
-    ) -> Any:
-        if isinstance(payload, dict) and "result" in payload:
-            return payload["result"]
-        return payload
-
-    def get_products(
-        self,
-        contract_types: str | None = None,
-        states: str = "live,upcoming",
-        expiry: str | None = None,
-        page_size: int = 200,
-    ) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {
-            "states": states,
-            "page_size": str(page_size),
+        self.headers = {
+            "Accept": "application/json",
+            "User-Agent": "AstraPaperScanner/2.0",
         }
 
-        if contract_types:
-            params["contract_types"] = contract_types
+    def get(self, path, params=None):
+        url = self.base_url + path
 
-        if expiry:
-            params["expiry"] = expiry
+        last_error = "Unknown API error"
 
-        payload = self._get("/v2/products", params=params)
-        result = self._extract_result(payload)
+        for attempt in range(2):
+            try:
+                response = requests.get(
+                    url,
+                    headers=self.headers,
+                    params=params or {},
+                    timeout=(5, 12),
+                )
 
-        if isinstance(result, list):
-            return [item for item in result if isinstance(item, dict)]
+                if response.status_code == 429:
+                    last_error = "Rate limit reached. कुछ देर बाद scan करें।"
 
-        if isinstance(result, dict):
-            for key in ("data", "products", "items"):
-                if isinstance(result.get(key), list):
-                    return [
-                        item
-                        for item in result[key]
-                        if isinstance(item, dict)
-                    ]
+                    if attempt == 0:
+                        time.sleep(2)
+                        continue
 
-        return []
+                    raise DeltaAPIError(last_error)
 
-    def get_ticker(self, symbol: str) -> dict[str, Any]:
-        payload = self._get(f"/v2/tickers/{symbol}")
-        result = self._extract_result(payload)
+                if response.status_code >= 500:
+                    last_error = (
+                        f"Delta server error: HTTP {response.status_code}"
+                    )
 
-        if isinstance(result, list):
-            return result[0] if result else {}
+                    if attempt == 0:
+                        time.sleep(1)
+                        continue
 
-        if isinstance(result, dict):
-            return result
+                    raise DeltaAPIError(last_error)
 
-        return {}
+                if response.status_code != 200:
+                    raise DeltaAPIError(
+                        f"HTTP {response.status_code} on {path}"
+                    )
 
-    def get_tickers(
-        self,
-        contract_types: str | None = None,
-        underlying_asset_symbols: str | None = None,
-        expiry_date: str | None = None,
-    ) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {}
+                try:
+                    payload = response.json()
 
-        if contract_types:
-            params["contract_types"] = contract_types
+                except ValueError as exc:
+                    raise DeltaAPIError(
+                        f"Invalid JSON response on {path}"
+                    ) from exc
 
-        if underlying_asset_symbols:
-            params["underlying_asset_symbols"] = underlying_asset_symbols
+                if not isinstance(payload, dict):
+                    raise DeltaAPIError(
+                        f"Invalid API response on {path}"
+                    )
 
-        if expiry_date:
-            params["expiry_date"] = expiry_date
+                if payload.get("success") is False:
+                    error = payload.get("error", "Unknown API error")
 
-        payload = self._get("/v2/tickers", params=params)
-        result = self._extract_result(payload)
+                    if isinstance(error, dict):
+                        error = error.get("code", "API request failed")
 
-        if isinstance(result, list):
-            return [item for item in result if isinstance(item, dict)]
+                    raise DeltaAPIError(
+                        f"{path}: {error}"
+                    )
 
-        if isinstance(result, dict):
-            for key in ("data", "tickers", "items"):
-                if isinstance(result.get(key), list):
-                    return [
-                        item
-                        for item in result[key]
-                        if isinstance(item, dict)
-                    ]
+                result = payload.get("result")
 
-        return []
+                if result is None:
+                    raise DeltaAPIError(
+                        f"No result returned by {path}"
+                    )
 
-    def get_option_chain(
-        self,
-        underlying: str,
-        expiry_date: str,
-    ) -> list[dict[str, Any]]:
-        return self.get_tickers(
-            contract_types="call_options,put_options",
-            underlying_asset_symbols=underlying,
-            expiry_date=expiry_date,
+                return result
+
+            except requests.RequestException as exc:
+                last_error = f"Network error: {exc}"
+
+                if attempt == 0:
+                    time.sleep(1)
+                    continue
+
+        raise DeltaAPIError(last_error)
+
+    def get_all_perpetual_tickers(self):
+        result = self.get(
+            "/v2/tickers",
+            {
+                "contract_types": "perpetual_futures",
+            },
         )
+
+        if not isinstance(result, list):
+            raise DeltaAPIError("Invalid perpetual ticker list")
+
+        tickers = {}
+
+        for item in result:
+            if not isinstance(item, dict):
+                continue
+
+            symbol = str(item.get("symbol", "")).upper()
+
+            contract_type = item.get("contract_type")
+
+            if contract_type and contract_type != "perpetual_futures":
+                continue
+
+            if not symbol.endswith("USD"):
+                continue
+
+            if not symbol.isalnum():
+                continue
+
+            tickers[symbol] = item
+
+        if not tickers:
+            raise DeltaAPIError(
+                "No perpetual futures tickers available"
+            )
+
+        return tickers
+
+    def get_ticker(self, symbol):
+        result = self.get(
+            f"/v2/tickers/{symbol}"
+        )
+
+        if not isinstance(result, dict):
+            raise DeltaAPIError(
+                f"{symbol}: invalid ticker"
+            )
+
+        return result
+
+    def get_product(self, symbol):
+        result = self.get(
+            f"/v2/products/{symbol}"
+        )
+
+        if not isinstance(result, dict):
+            raise DeltaAPIError(
+                f"{symbol}: invalid product metadata"
+            )
+
+        if result.get("contract_type") != "perpetual_futures":
+            raise DeltaAPIError(
+                f"{symbol}: perpetual contract नहीं है"
+            )
+
+        if result.get("state") != "live":
+            raise DeltaAPIError(
+                f"{symbol}: product live नहीं है"
+            )
+
+        if result.get("trading_status") not in (
+            None,
+            "operational",
+        ):
+            raise DeltaAPIError(
+                f"{symbol}: product operational नहीं है"
+            )
+
+        if result.get("notional_type") != "vanilla":
+            raise DeltaAPIError(
+                f"{symbol}: unsupported contract type"
+            )
+
+        if result.get("is_quanto") is True:
+            raise DeltaAPIError(
+                f"{symbol}: quanto contract unsupported"
+            )
+
+        return result
 
     def get_candles(
         self,
-        symbol: str,
-        resolution: str = "15m",
-        limit: int = 150,
-    ) -> list[dict[str, Any]]:
-        """
-        Read recent candles.
-
-        Delta history/candles needs start and end Unix timestamps.
-        The returned payload is normalized into dictionaries.
-        """
-        resolution_seconds = {
-            "1m": 60,
-            "3m": 180,
+        symbol,
+        resolution,
+        limit=200,
+        snapshot_time=None,
+    ):
+        intervals = {
             "5m": 300,
             "15m": 900,
-            "30m": 1800,
             "1h": 3600,
-            "2h": 7200,
-            "4h": 14400,
-            "6h": 21600,
-            "12h": 43200,
-            "1d": 86400,
-        }.get(resolution, 900)
-
-        now = datetime.now(timezone.utc)
-        end_ts = int(now.timestamp())
-        start_ts = end_ts - (resolution_seconds * max(limit, 50))
-
-        params = {
-            "resolution": resolution,
-            "symbol": symbol,
-            "start": str(start_ts),
-            "end": str(end_ts),
         }
 
-        payload = self._get("/v2/history/candles", params=params)
-        result = self._extract_result(payload)
+        if resolution not in intervals:
+            raise DeltaAPIError("Unsupported timeframe")
 
-        if isinstance(result, dict):
-            for key in ("data", "candles", "items"):
-                if isinstance(result.get(key), list):
-                    result = result[key]
-                    break
+        interval = intervals[resolution]
 
-        if not isinstance(result, list):
-            return []
-
-        normalized: list[dict[str, Any]] = []
-
-        for row in result:
-            if isinstance(row, dict):
-                normalized.append(row)
-                continue
-
-            if isinstance(row, (list, tuple)) and len(row) >= 5:
-                normalized.append(
-                    {
-                        "timestamp": row[0],
-                        "open": row[1],
-                        "high": row[2],
-                        "low": row[3],
-                        "close": row[4],
-                        "volume": row[5] if len(row) > 5 else 0,
-                    }
-                )
-
-        return normalized[-limit:]
-
-    def find_nearest_expiry(
-        self,
-        underlying: str,
-    ) -> tuple[str | None, str | None]:
-        """
-        Return (API expiry date DD-MM-YYYY, display expiry).
-
-        Products can use slightly different field names, so this method
-        accepts common Delta response formats.
-        """
-        products = self.get_products(
-            contract_types="call_options,put_options",
-            states="live,upcoming",
-            page_size=500,
+        now = int(
+            snapshot_time
+            if snapshot_time is not None
+            else time.time()
         )
 
-        today = datetime.now(timezone.utc).date()
-        candidates: list[tuple[datetime.date, str]] = []
+        current_open = (now // interval) * interval
 
-        for product in products:
-            product_underlying = str(
-                product.get("underlying_asset_symbol")
-                or product.get("underlying_asset")
-                or product.get("underlying")
-                or ""
-            ).upper()
+        end_time = current_open - 1
+        start_time = current_open - (limit + 10) * interval
 
-            symbol = str(product.get("symbol") or "").upper()
+        result = self.get(
+            "/v2/history/candles",
+            {
+                "symbol": symbol,
+                "resolution": resolution,
+                "start": start_time,
+                "end": end_time,
+            },
+        )
 
-            if underlying.upper() not in product_underlying:
-                if not symbol.startswith(underlying.upper()):
-                    continue
-
-            raw_expiry = (
-                product.get("expiry")
-                or product.get("expiry_date")
-                or product.get("settlement_time")
+        if not isinstance(result, list):
+            raise DeltaAPIError(
+                f"{symbol} {resolution}: invalid candle response"
             )
 
-            if not raw_expiry:
+        normalized = {}
+
+        for candle in result:
+            if not isinstance(candle, dict):
                 continue
 
-            parsed = self._parse_expiry(raw_expiry)
+            raw_time = candle.get(
+                "time",
+                candle.get("timestamp"),
+            )
 
-            if parsed and parsed >= today:
-                candidates.append((parsed, parsed.strftime("%d-%m-%Y")))
+            timestamp = to_number(raw_time)
 
-        if not candidates:
-            return None, None
+            if timestamp is None:
+                continue
 
-        nearest_date, api_expiry = sorted(candidates, key=lambda x: x[0])[0]
-        return api_expiry, nearest_date.isoformat()
+            while timestamp > 100000000000:
+                timestamp /= 1000
 
-    @staticmethod
-    def _parse_expiry(value: Any):
-        if isinstance(value, datetime):
-            return value.date()
+            timestamp = int(timestamp)
 
-        text = str(value)
+            if timestamp >= current_open:
+                continue
 
-        formats = [
-            "%Y-%m-%d",
-            "%d-%m-%Y",
-            "%Y/%m/%d",
-            "%d/%m/%Y",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%dT%H:%M:%S.%f",
+            open_price = to_number(candle.get("open"))
+            high = to_number(candle.get("high"))
+            low = to_number(candle.get("low"))
+            close = to_number(candle.get("close"))
+            volume = to_number(candle.get("volume"))
+
+            values = [
+                open_price,
+                high,
+                low,
+                close,
+                volume,
+            ]
+
+            if any(value is None for value in values):
+                continue
+
+            if min(open_price, high, low, close) <= 0:
+                continue
+
+            if volume < 0:
+                continue
+
+            if high < max(open_price, close):
+                continue
+
+            if low > min(open_price, close):
+                continue
+
+            normalized[timestamp] = {
+                "time": timestamp,
+                "open": open_price,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": volume,
+            }
+
+        candles = [
+            normalized[key]
+            for key in sorted(normalized)
+        ][-limit:]
+
+        if len(candles) < 100:
+            raise DeltaAPIError(
+                f"{symbol} {resolution}: "
+                f"सिर्फ {len(candles)} valid candles मिलीं"
+            )
+
+        expected_time = current_open - interval
+
+        if candles[-1]["time"] != expected_time:
+            raise DeltaAPIError(
+                f"{symbol} {resolution}: latest closed candle missing"
+            )
+
+        recent = candles[-100:]
+
+        for previous, current in zip(recent, recent[1:]):
+            if current["time"] - previous["time"] != interval:
+                raise DeltaAPIError(
+                    f"{symbol} {resolution}: candle history में gap है"
+                )
+
+        return candles
+
+    def popular_coins(
+        self,
+        tickers,
+        excluded,
+        count=3,
+    ):
+        if count <= 0:
+            return []
+
+        ranked = []
+
+        for symbol, ticker in tickers.items():
+            if not symbol.endswith("USD"):
+                continue
+
+            coin = symbol[:-3]
+
+            if coin in excluded:
+                continue
+
+            if coin in {
+                "USDT",
+                "USDC",
+                "DAI",
+                "USD",
+            }:
+                continue
+
+            turnover = to_number(
+                ticker.get("turnover_usd"),
+                0,
+            )
+
+            price = to_number(
+                ticker.get("close"),
+                0,
+            )
+
+            if turnover <= 0 or price <= 0:
+                continue
+
+            ranked.append(
+                (coin, turnover)
+            )
+
+        ranked.sort(
+            key=lambda item: item[1],
+            reverse=True,
+        )
+
+        return [
+            coin
+            for coin, _ in ranked[:count]
         ]
-
-        for fmt in formats:
-            try:
-                return datetime.strptime(text[: len(fmt)], fmt).date()
-            except ValueError:
-                continue
-
-        return None
